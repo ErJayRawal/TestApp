@@ -1,0 +1,223 @@
+jenkins:
+  systemMessage: "Jenkins configured automatically for TestApp CI/CD Pipeline"
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: admin
+          password: ${JENKINS_ADMIN_PASSWORD:-admin123}
+          name: "Administrator"
+          roles:
+            - "admin"
+  authorizationStrategy:
+    roleBased:
+      roles:
+        - name: "admin"
+          description: "Jenkins administrators"
+          permissions:
+            - "Overall/Administer"
+        - name: "developer"
+          description: "Developers"
+          permissions:
+            - "Overall/Read"
+            - "Job/Build"
+            - "Job/Configure"
+            - "Job/Create"
+            - "Job/Delete"
+            - "Job/Read"
+            - "Job/Workspace"
+            - "View/Read"
+      assignments:
+        - name: "admin"
+          roles:
+            - "admin"
+        - name: "developer"
+          roles:
+            - "developer"
+  
+  credentials:
+    system:
+      domainCredentials:
+        - domain:
+            name: "github"
+            description: "GitHub credentials"
+          credentials:
+            - usernamePassword:
+                scope: GLOBAL
+                id: "github-token"
+                username: "your-github-username"
+                password: "${GITHUB_TOKEN}"
+                description: "GitHub access token"
+        - domain:
+            name: "docker-registry"
+            description: "Docker registry credentials"
+          credentials:
+            - usernamePassword:
+                scope: GLOBAL
+                id: "docker-registry"
+                username: "${DOCKER_REGISTRY_USER}"
+                password: "${DOCKER_REGISTRY_PASSWORD}"
+                description: "Docker registry credentials"
+        - domain:
+            name: "kubernetes"
+            description: "Kubernetes credentials"
+          credentials:
+            - file:
+                scope: GLOBAL
+                id: "kubeconfig-staging"
+                fileName: "kubeconfig-staging"
+                description: "Kubernetes config for staging"
+            - file:
+                scope: GLOBAL
+                id: "kubeconfig-production"
+                fileName: "kubeconfig-production"
+                description: "Kubernetes config for production"
+        - domain:
+            name: "sonarqube"
+            description: "SonarQube credentials"
+          credentials:
+            - string:
+                scope: GLOBAL
+                id: "sonar-token"
+                secret: "${SONAR_TOKEN}"
+                description: "SonarQube token"
+  
+  clouds:
+    - docker:
+        name: "docker"
+        dockerApi:
+            dockerHost: "unix:///var/run/docker.sock"
+        templates:
+          - image: "maven:3.9.6-eclipse-temurin-17"
+            name: "maven-agent"
+            labelString: "maven docker"
+            remoteFs: "/home/jenkins/agent"
+            environments:
+              - name: "MAVEN_OPTS"
+                value: "-Dmaven.repo.local=/home/jenkins/agent/.m2/repository"
+            - name: "JAVA_HOME"
+                value: "/opt/java/openjdk"
+          - image: "node:18-alpine"
+            name: "node-agent"
+            labelString: "node docker"
+            remoteFs: "/home/jenkins/agent"
+  
+  tool:
+    maven:
+      installations:
+        - name: "Maven-3.9.6"
+          properties:
+            - installSource:
+                installers:
+                  - maven:
+                      id: "3.9.6"
+    jdk:
+      installations:
+        - name: "OpenJDK-17"
+          properties:
+            - installSource:
+                installers:
+                  - jdkInstaller:
+                      id: "JDK-17"
+    git:
+      installations:
+        - name: "Git"
+          home: "/usr/bin/git"
+    docker:
+      installations:
+        - name: "Docker"
+          properties:
+            - installation:
+                home: "/usr/bin/docker"
+  
+  views:
+    - all:
+      name: "All"
+      jobs:
+        - "TestApp-CI"
+        - "TestApp-Staging"
+        - "TestApp-Production"
+    
+    - list:
+      name: "TestApp Pipelines"
+      jobs:
+        - "TestApp-CI"
+        - "TestApp-Staging"
+        - "TestApp-Production"
+
+unclassified:
+  location:
+    url: "http://jenkins:8081/"
+  
+  globalLibraries:
+    libraries:
+      - name: "testapp-shared-library"
+        retriever:
+          modernSCM:
+            scm:
+              git:
+                remote: "https://github.com/your-org/testapp-shared-library.git"
+                credentialsId: "github-token"
+
+security:
+  apiToken:
+    generation: true
+  
+  remotingCLI:
+    enabled: true
+  
+  scriptApproval:
+    approvedSignatures:
+      - "method java.lang.String startsWith"
+      - "method java.lang.String contains"
+      - "method java.lang.String split"
+      - "method java.lang.String substring"
+      - "method java.util.Map get"
+      - "method java.util.Map put"
+      - "method java.util.Map keySet"
+      - "method java.util.List size"
+      - "method java.util.List get"
+      - "method java.lang.Integer parseInt"
+      - "staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods invokeMethod"
+      - "staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods each"
+      - "staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods collect"
+      - "staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods findAll"
+      - "staticMethod org.codehaus.groovy.runtime.DefaultGroovyMethods join"
+      - "staticMethod org.codehaus.groovy.runtime.StringGroovyMethods toInteger"
+      - "new org.jenkinsci.plugins.workflow.cps.CpsGroovyShell"
+      - "new groovy.json.JsonSlurper"
+      - "new groovy.json.JsonBuilder"
+      - "method groovy.json.JsonSlurper parseText"
+      - "method groovy.json.JsonBuilder toString"
+      - "staticMethod java.lang.System getenv"
+      - "staticMethod java.lang.System currentTimeMillis"
+      - "staticMethod java.lang.Thread sleep"
+      - "staticMethod java.util.UUID randomUUID"
+      - "new java.util.Date"
+      - "new java.text.SimpleDateFormat"
+      - "method java.text.SimpleDateFormat format"
+      - "method java.text.SimpleDateFormat parse"
+      - "new java.io.File"
+      - "method java.io.File exists"
+      - "method java.io.File mkdirs"
+      - "method java.io.File listFiles"
+      - "method java.io.File getName"
+      - "method java.io.File getParent"
+      - "method java.io.File getAbsolutePath"
+      - "staticMethod java.nio.file.Files exists"
+      - "staticMethod java.nio.file.Files createDirectories"
+      - "staticMethod java.nio.file.Files readAllLines"
+      - "staticMethod java.nio.file.Files write"
+      - "staticMethod java.nio.file.Paths get"
+      - "new java.nio.file.Paths"
+      - "method java.nio.file.Paths toString"
+      - "new java.net.URL"
+      - "new java.net.URI"
+      - "method java.net.URL openStream"
+      - "method java.net.URI toURL"
+      - "staticMethod org.apache.commons.io.FileUtils readFileToString"
+      - "staticMethod org.apache.commons.io.FileUtils writeStringToFile"
+      - "staticMethod org.apache.commons.io.FileUtils copyFile"
+      - "staticMethod org.apache.commons.io.IOUtils toString"
+      - "new org.apache.commons.io.FileUtils"
+      - "new org.apache.commons.io.IOUtils"

@@ -1,0 +1,593 @@
+#!/usr/bin/env groovy
+
+// Enhanced Jenkinsfile for TestApp with comprehensive CI/CD pipeline
+
+// Pipeline configuration
+properties([
+    buildDiscarder(logRotator(numToKeepStr: '10', artifactNumToKeepStr: '5')),
+    disableConcurrentBuilds(),
+    durabilityHint('MAX_SURVIVABILITY'),
+    parameters([
+        string(name: 'ENVIRONMENT', defaultValue: 'staging', description: 'Deployment environment'),
+        string(name: 'IMAGE_TAG', defaultValue: '', description: 'Docker image tag (leave empty for auto)'),
+        booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Skip tests'),
+        booleanParam(name: 'FORCE_DEPLOY', defaultValue: false, description: 'Force deployment without approval'),
+        choice(name: 'DEPLOYMENT_STRATEGY', choices: ['rolling', 'blue-green', 'canary'], description: 'Deployment strategy')
+    ]),
+    pipelineTriggers([
+        pollSCM('H/5 * * * *'),
+        cron('H 2 * * 1-5') // Nightly build Monday-Friday
+    ])
+])
+
+// Global variables
+def DOCKER_REGISTRY = 'your-registry.com'
+def DOCKER_IMAGE = 'testapp'
+def MAVEN_OPTS = '-Dmaven.repo.local=$WORKSPACE/.m2/repository'
+def SONARQUBE_ENV = 'SonarQube'
+
+// Notification functions
+def notifySlack(String status, String message) {
+    if (env.SLACK_WEBHOOK) {
+        def color = status == 'SUCCESS' ? 'good' : status == 'FAILURE' ? 'danger' : 'warning'
+        def payload = """
+        {
+            "channel": "#ci-cd",
+            "color": "${color}",
+            "attachments": [
+                {
+                    "text": "${message}",
+                    "fields": [
+                        {
+                            "title": "Build",
+                            "value": "${env.JOB_NAME} - ${env.BUILD_NUMBER}",
+                            "short": true
+                        },
+                        {
+                            "title": "Branch",
+                            "value": "${env.BRANCH_NAME}",
+                            "short": true
+                        },
+                        {
+                            "title": "Commit",
+                            "value": "${env.GIT_COMMIT ?: 'N/A'}",
+                            "short": true
+                        },
+                        {
+                            "title": "Duration",
+                            "value": "${currentBuild.durationString.replace(' and counting', '')}",
+                            "short": true
+                        }
+                    ]
+                }
+            ]
+        }
+        """
+        sh """
+            curl -X POST -H 'Content-type: application/json' \
+            --data '${payload}' \
+            ${env.SLACK_WEBHOOK}
+        """
+    }
+}
+
+// Quality gate function
+def checkQualityGate() {
+    def qg = waitForQualityGate()
+    if (qg.status != 'OK') {
+        error "Pipeline aborted due to quality gate failure: ${qg.status}"
+    }
+}
+
+// Security scan function
+def runSecurityScan(String imageTag) {
+    stage('Security Scan') {
+        parallel(
+            'Trivy Image Scan': {
+                sh """
+                    trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                    --format json --output trivy-image-report.json \
+                    ${DOCKER_REGISTRY}/${DOCKER_IMAGE}:${imageTag}
+                """
+                archiveArtifacts artifacts: 'trivy-image-report.json', fingerprint: true
+                publishHTML([
+                    allowMissing: false,
+                    alwaysLinkToLastBuild: true,
+                    keepAll: true,
+                    reportDir: '.',
+                    reportFiles: 'trivy-image-report.json',
+                    reportName: 'Security Scan Report',
+                    reportTitles: 'Trivy Security Scan'
+                ])
+            },
+            'Dependency Check': {
+                sh """
+                    mvn org.owasp:dependency-check-maven:check \
+                    -DskipTests \
+                    -Dmaven.repo.local=$WORKSPACE/.m2/repository
+                """
+                publishHTML([
+                    allowMissing: false,
+                    alwaysLinkToLastBuild: true,
+                    keepAll: true,
+                    reportDir: 'target',
+                    reportFiles: 'dependency-check-report.html',
+                    reportName: 'Dependency Check Report'
+                ])
+            },
+            'SAST Scan': {
+                sh """
+                    sonar-scanner \
+                    -Dsonar.projectKey=testapp \
+                    -Dsonar.sources=src \
+                    -Dsonar.java.binaries=target/classes \
+                    -Dsonar.host.url=${SONAR_HOST_URL} \
+                    -Dsonar.login=${SONAR_TOKEN}
+                """
+                checkQualityGate()
+            }
+        )
+    }
+}
+
+// Build and test function
+def buildAndTest() {
+    stage('Build & Test') {
+        parallel(
+            'Build': {
+                sh """
+                    mvn clean compile \
+                    ${MAVEN_OPTS} \
+                    -Dmaven.repo.local=$WORKSPACE/.m2/repository
+                """
+                archiveArtifacts artifacts: 'target/**/*.jar', fingerprint: true
+            },
+            'Unit Tests': {
+                if (!params.SKIP_TESTS) {
+                    sh """
+                        mvn test \
+                        ${MAVEN_OPTS} \
+                        -Dmaven.repo.local=$WORKSPACE/.m2/repository
+                    """
+                    junit 'target/surefire-reports/**/*.xml'
+                    publishHTML([
+                        allowMissing: false,
+                        alwaysLinkToLastBuild: true,
+                        keepAll: true,
+                        reportDir: 'target/site/surefire-reports',
+                        reportFiles: 'index.html',
+                        reportName: 'Unit Test Report'
+                    ])
+                }
+            },
+            'Integration Tests': {
+                if (!params.SKIP_TESTS) {
+                    sh """
+                        docker-compose -f docker-compose.test.yml up -d postgres redis ollama
+                        sleep 30
+                        mvn verify -P integration-tests \
+                        ${MAVEN_OPTS} \
+                        -Dmaven.repo.local=$WORKSPACE/.m2/repository
+                        docker-compose -f docker-compose.test.yml down -v
+                    """
+                    junit 'target/failsafe-reports/**/*.xml'
+                }
+            }
+        )
+    }
+}
+
+// Docker build and push
+def buildAndPushDocker(String imageTag) {
+    stage('Docker Build & Push') {
+        parallel(
+            'Build Image': {
+                script {
+                    def image = docker.build("${DOCKER_REGISTRY}/${DOCKER_IMAGE}:${imageTag}", 
+                        "--build-arg BUILD_NUMBER=${env.BUILD_NUMBER} \
+                         --build-arg GIT_COMMIT=${env.GIT_COMMIT} \
+                         --build-arg BRANCH=${env.BRANCH_NAME} .")
+                }
+            },
+            'Multi-arch Build': {
+                sh """
+                    docker buildx create --use
+                    docker buildx build \
+                        --platform linux/amd64,linux/arm64 \
+                        --tag ${DOCKER_REGISTRY}/${DOCKER_IMAGE}:${imageTag} \
+                        --tag ${DOCKER_REGISTRY}/${DOCKER_IMAGE}:latest \
+                        --push .
+                """
+            },
+            'Security Scan': {
+                sh """
+                    trivy image --exit-code 0 --severity HIGH,CRITICAL \
+                    ${DOCKER_REGISTRY}/${DOCKER_IMAGE}:${imageTag}
+                """
+            }
+        )
+    }
+}
+
+// Deployment function
+def deployToEnvironment(String environment, String imageTag) {
+    stage("Deploy to ${environment.capitalize()}") {
+        def namespace = environment == 'production' ? 'production' : 'staging'
+        def kubeconfig = environment == 'production' ? 'kubeconfig-production' : 'kubeconfig-staging'
+        
+        script {
+            // Update deployment manifests
+            sh """
+                sed -i.bak 's|image: home-ai-app:latest|image: ${DOCKER_REGISTRY}/${DOCKER_IMAGE}:${imageTag}|g' k8s/app-deployment.yml
+                sed -i 's|namespace: home-ai|namespace: ${namespace}|g' k8s/*.yml
+            """
+            
+            // Deploy based on strategy
+            switch(params.DEPLOYMENT_STRATEGY) {
+                case 'rolling':
+                    rollingDeploy(namespace, kubeconfig)
+                    break
+                case 'blue-green':
+                    blueGreenDeploy(namespace, kubeconfig, imageTag)
+                    break
+                case 'canary':
+                    canaryDeploy(namespace, kubeconfig, imageTag)
+                    break
+                default:
+                    rollingDeploy(namespace, kubeconfig)
+            }
+            
+            // Run smoke tests
+            runSmokeTests(namespace)
+            
+            // Cleanup backup files
+            sh 'rm -f k8s/*.bak'
+        }
+    }
+}
+
+// Rolling deployment
+def rollingDeploy(String namespace, String kubeconfig) {
+    withCredentials([file(credentialsId: kubeconfig, variable: 'KUBECONFIG_PATH')]) {
+        sh """
+            export KUBECONFIG=$KUBECONFIG_PATH
+            
+            # Create namespace if not exists
+            kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -
+            
+            # Apply all manifests
+            kubectl apply -f k8s/ -n ${namespace}
+            
+            # Wait for rollout
+            kubectl rollout status deployment/home-ai-app -n ${namespace} --timeout=600s
+            kubectl wait --for=condition=ready pod -l app=home-ai-app -n ${namespace} --timeout=300s
+        """
+    }
+}
+
+// Blue-green deployment
+def blueGreenDeploy(String namespace, String kubeconfig, String imageTag) {
+    withCredentials([file(credentialsId: kubeconfig, variable: 'KUBECONFIG_PATH')]) {
+        sh """
+            export KUBECONFIG=$KUBECONFIG_PATH
+            
+            # Create green deployment
+            kubectl apply -f k8s/app-deployment.yml -n ${namespace} -l version=green
+            kubectl patch deployment home-ai-app -n ${namespace} -p '{"spec":{"template":{"metadata":{"labels":{"version":"green"}}}}}'
+            
+            # Wait for green to be ready
+            kubectl rollout status deployment/home-ai-app -n ${namespace} --timeout=600s
+            
+            # Switch traffic to green
+            kubectl patch service home-ai-service-external -n ${namespace} -p '{"spec":{"selector":{"version":"green"}}}'
+            
+            # Clean up blue after verification
+            sleep 60
+            kubectl delete deployment home-ai-app-blue -n ${namespace} --ignore-not-found
+        """
+    }
+}
+
+// Canary deployment
+def canaryDeploy(String namespace, String kubeconfig, String imageTag) {
+    withCredentials([file(credentialsId: kubeconfig, variable: 'KUBECONFIG_PATH')]) {
+        sh """
+            export KUBECONFIG=$KUBECONFIG_PATH
+            
+            # Create canary deployment (10% traffic)
+            kubectl apply -f k8s/app-deployment.yml -n ${namespace} -l version=canary
+            kubectl patch deployment home-ai-app -n ${namespace} -p '{"spec":{"template":{"metadata":{"labels":{"version":"canary"}}}}'
+            
+            # Scale canary
+            kubectl scale deployment home-ai-app -n ${namespace} --replicas=1
+            
+            # Wait for canary to be ready
+            kubectl rollout status deployment/home-ai-app -n ${namespace} --timeout=300s
+            
+            # Monitor canary (simplified - in production use metrics)
+            sleep 120
+            
+            # Promote canary to stable
+            kubectl patch deployment home-ai-app -n ${namespace} -p '{"spec":{"template":{"metadata":{"labels":{"version":"stable"}}}}'
+            kubectl scale deployment home-ai-app -n ${namespace} --replicas=3
+        """
+    }
+}
+
+// Smoke tests
+def runSmokeTests(String namespace) {
+    stage('Smoke Tests') {
+        sh """
+            sleep 30
+            SERVICE_URL=\$(kubectl get service home-ai-service-external -n ${namespace} -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "localhost")
+            NODE_PORT=\$(kubectl get service home-ai-service-external -n ${namespace} -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null || echo "8080")
+            
+            # Test health endpoints
+            curl -f -s http://\${SERVICE_URL}:\${NODE_PORT}/health || exit 1
+            curl -f -s http://\${SERVICE_URL}:\${NODE_PORT}/api/ai/health || exit 1
+            
+            # Test application functionality
+            curl -f -s -X POST http://\${SERVICE_URL}:\${NODE_PORT}/api/ai/chat/send \
+              -H "Content-Type: application/json" \
+              -d '{"message":"test","sessionId":"smoke-test"}' || exit 1
+        """
+    }
+}
+
+// Performance tests
+def runPerformanceTests() {
+    stage('Performance Tests') {
+        sh """
+            # Install k6 if not present
+            command -v k6 || (apt-get update && apt-get install -y k6)
+            
+            # Run performance tests
+            k6 run --out json=performance-results.json test/performance/smoke-test.js
+            
+            # Archive results
+            archiveArtifacts artifacts: 'performance-results.json', fingerprint: true
+        """
+        
+        publishHTML([
+            allowMissing: false,
+            alwaysLinkToLastBuild: true,
+            keepAll: true,
+            reportDir: '.',
+            reportFiles: 'performance-results.json',
+            reportName: 'Performance Test Results'
+        ])
+    }
+}
+
+// Main pipeline
+pipeline {
+    agent {
+        label 'maven docker'
+    }
+    
+    environment {
+        DOCKER_REGISTRY = credentials('docker-registry')
+        SONAR_TOKEN = credentials('sonar-token')
+        SLACK_WEBHOOK = credentials('slack-webhook')
+        MAVEN_OPTS = '-Dmaven.repo.local=$WORKSPACE/.m2/repository'
+        DOCKER_BUILDKIT = '1'
+    }
+    
+    tools {
+        maven 'Maven-3.9.6'
+        jdk 'OpenJDK-17'
+    }
+    
+    options {
+        timeout(time: 60, unit: 'MINUTES')
+        timestamps()
+        ansiColor('xterm')
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
+    
+    stages {
+        stage('Preparation') {
+            steps {
+                script {
+                    // Clean workspace
+                    cleanWs()
+                    
+                    // Checkout code
+                    checkout scm
+                    
+                    // Set image tag
+                    def tag = params.IMAGE_TAG ?: "${env.BRANCH_NAME}-${env.BUILD_NUMBER}"
+                    env.IMAGE_TAG = tag.replaceAll(/[^a-zA-Z0-9.-]/, '-')
+                    
+                    // Print build info
+                    echo """
+                    ========================================
+                    TestApp CI/CD Pipeline
+                    ========================================
+                    Branch: ${env.BRANCH_NAME}
+                    Commit: ${env.GIT_COMMIT}
+                    Build: ${env.BUILD_NUMBER}
+                    Environment: ${params.ENVIRONMENT}
+                    Image Tag: ${env.IMAGE_TAG}
+                    Skip Tests: ${params.SKIP_TESTS}
+                    Deployment Strategy: ${params.DEPLOYMENT_STRATEGY}
+                    ========================================
+                    """
+                }
+            }
+        }
+        
+        stage('Build & Test') {
+            when {
+                anyOf {
+                    branch 'main'
+                    branch 'develop'
+                    changeRequest()
+                }
+            }
+            steps {
+                buildAndTest()
+            }
+            post {
+                always {
+                    junit 'target/surefire-reports/**/*.xml'
+                    publishHTML([
+                        allowMissing: false,
+                        alwaysLinkToLastBuild: true,
+                        keepAll: true,
+                        reportDir: 'target/site/surefire-reports',
+                        reportFiles: 'index.html',
+                        reportName: 'Unit Test Report'
+                    ])
+                }
+                failure {
+                    error 'Build or tests failed'
+                }
+            }
+        }
+        
+        stage('Code Quality') {
+            when {
+                anyOf {
+                    branch 'main'
+                    branch 'develop'
+                }
+            }
+            steps {
+                script {
+                    withSonarQubeEnv(SONARQUBE_ENV) {
+                        sh """
+                            mvn sonar:sonar \
+                                -Dsonar.projectKey=testapp \
+                                -Dsonar.organization=your-org \
+                                -Dsonar.host.url=${SONAR_HOST_URL} \
+                                -Dsonar.login=${SONAR_TOKEN}
+                        """
+                    }
+                    checkQualityGate()
+                }
+            }
+        }
+        
+        stage('Security Scan') {
+            when {
+                anyOf {
+                    branch 'main'
+                    branch 'develop'
+                }
+            }
+            steps {
+                runSecurityScan(env.IMAGE_TAG)
+            }
+        }
+        
+        stage('Docker Build & Push') {
+            when {
+                anyOf {
+                    branch 'main'
+                    branch 'develop'
+                }
+            }
+            steps {
+                buildAndPushDocker(env.IMAGE_TAG)
+            }
+        }
+        
+        stage('Deploy to Staging') {
+            when {
+                branch 'develop'
+            }
+            steps {
+                deployToEnvironment('staging', env.IMAGE_TAG)
+            }
+        }
+        
+        stage('Deploy to Production') {
+            when {
+                branch 'main'
+            }
+            steps {
+                script {
+                    if (!params.FORCE_DEPLOY) {
+                        input message: 'Deploy to production?', ok: 'Deploy'
+                    }
+                    deployToEnvironment('production', env.IMAGE_TAG)
+                }
+            }
+        }
+        
+        stage('Performance Tests') {
+            when {
+                branch 'main'
+            }
+            steps {
+                runPerformanceTests()
+            }
+        }
+    }
+    
+    post {
+        always {
+            // Clean workspace
+            cleanWs()
+            
+            // Archive artifacts
+            archiveArtifacts artifacts: 'target/**/*', fingerprint: true, allowEmptyArchive: true
+        }
+        
+        success {
+            script {
+                def message = "✅ Pipeline succeeded: ${env.JOB_NAME} - ${env.BUILD_NUMBER}"
+                echo message
+                notifySlack('SUCCESS', message)
+            }
+        }
+        
+        failure {
+            script {
+                def message = "❌ Pipeline failed: ${env.JOB_NAME} - ${env.BUILD_NUMBER}"
+                echo message
+                notifySlack('FAILURE', message)
+                
+                // Send email notification
+                emailext(
+                    subject: "Jenkins Build Failed: ${env.JOB_NAME} - ${env.BUILD_NUMBER}",
+                    body: """
+                    <p>Build failed for ${env.JOB_NAME} - ${env.BUILD_NUMBER}</p>
+                    <p>Branch: ${env.BRANCH_NAME}</p>
+                    <p>Commit: ${env.GIT_COMMIT}</p>
+                    <p>Check console output at <a href="${env.BUILD_URL}">${env.BUILD_URL}</a></p>
+                    """,
+                    to: "${env.CHANGE_AUTHOR_EMAIL ?: 'dev-team@company.com'}"
+                )
+            }
+        }
+        
+        unstable {
+            script {
+                def message = "⚠️ Pipeline unstable: ${env.JOB_NAME} - ${env.BUILD_NUMBER}"
+                echo message
+                notifySlack('UNSTABLE', message)
+            }
+        }
+        
+        aborted {
+            script {
+                def message = "⏹️ Pipeline aborted: ${env.JOB_NAME} - ${env.BUILD_NUMBER}"
+                echo message
+                notifySlack('ABORTED', message)
+            }
+        }
+        
+        cleanup {
+            script {
+                // Cleanup Docker resources
+                sh 'docker system prune -f || true'
+                
+                // Cleanup temporary files
+                sh 'rm -f k8s/*.bak || true'
+            }
+        }
+    }
+}

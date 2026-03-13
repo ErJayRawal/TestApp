@@ -1,0 +1,68 @@
+# Jenkins plugins for TestApp CI/CD
+
+# Core plugins
+workflow-aggregator:358.vba2b_5919ee9b_
+git:5.2.1
+github:1.37.1
+gitlab:1.7.3
+blueocean:1.27.1
+
+# Build tools
+maven-plugin:3.21
+docker-plugin:1.6.2
+docker-workflow:572.v950f58991850
+config-file-provider:3.11.0
+
+# Testing and Quality
+junit:1244.1249.v263_1c7242ecf_
+sonar:2.15.0
+performance:4.0.0
+cucumber-reports:5.4.0
+
+# Security and Scanning
+trivy:1.5.0
+dependency-check:5.4.3
+credentials-binding:657.v802_2652a_a_52d
+ssh-credentials:305.v8a_de885cb_f50a_
+
+# Kubernetes
+kubernetes:4184.vfda_4c842966d
+kubernetes-cli:1.12.0
+kubernetes-credentials:1.1.0
+
+# Notifications
+slack:676.v84a_f7b_52680_
+email-ext:2.105
+mattermost:3.3.0
+
+# Pipeline utilities
+pipeline-utility-steps:2.15.5
+workflow-step-api:639.v6eca_cd0c697a_
+pipeline-model-definition:2.2141.v543_p_p0ee1f1
+docker-pipeline:1.9.4
+
+# Reporting
+htmlpublisher:1.31
+plot:2.0.0
+blueocean-pipeline-api:1.27.1
+
+# Additional tools
+ansicolor:1.0.2
+build-user-vars:1.8
+timestamper:1.25
+mask-passwords:3.2
+envinject:2.903.v4c8b_0a_9c9c8e
+
+# Artifact management
+artifactory:3.20.0
+nexus:3.18.0
+generic-webhook-trigger:1.88
+
+# Infrastructure
+aws-credentials:1.8.1
+azure-credentials:1.9.2
+gcp-credentials:1.7.0
+
+# Monitoring
+prometheus:2.0.11
+metrics:4.2.0-420.vb_59db_9de946_

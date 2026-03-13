@@ -1,0 +1,53 @@
+# Jenkins Access Information
+
+## 🚀 Jenkins Server Status: RUNNING
+
+### Access Details:
+- **URL**: http://localhost:8081/
+- **Username**: admin
+- **Password**: Check Jenkins logs for initial password or use setup wizard
+
+### Services Running:
+- ✅ Jenkins Server: http://localhost:8081/
+- ✅ Docker Socket: Available
+- ✅ Setup Wizard: Disabled
+
+### Next Steps:
+1. Open http://localhost:8081/ in your browser
+2. If setup wizard appears, follow the steps to create admin user
+3. If login screen appears, try:
+   - Username: admin
+   - Password: admin123 (default)
+4. Configure credentials in Jenkins UI:
+   - Docker registry credentials
+   - Kubernetes kubeconfig files
+   - SonarQube token
+   - Slack webhook
+5. Create a new pipeline job
+6. Use Jenkinsfile-enhanced as pipeline script
+
+### Management Commands:
+```bash
+# View logs
+cd jenkins && docker-compose logs -f
+
+# Stop Jenkins
+cd jenkins && docker-compose down
+
+# Restart Jenkins
+cd jenkins && docker-compose restart
+
+# Cleanup (remove all data)
+cd jenkins && docker-compose down -v
+```
+
+### Pipeline Configuration:
+- Pipeline Script: Jenkinsfile-enhanced
+- Shared Library: jenkins/shared-library/
+- Configuration: jenkins/jenkins.yaml
+- Plugins: jenkins/plugins.txt
+
+### Port Information:
+- Jenkins UI: 8081
+- Jenkins Agent: 50000
+- Application: 8080 (separate from Jenkins)

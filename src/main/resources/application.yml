@@ -1,0 +1,45 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: home-ai-app
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:5432/homeaidb
+    username: ${DB_USER:homeai}
+    password: ${DB_PASS:homeai123}
+
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+
+# LangChain4j → Ollama (runs locally in Kubernetes)
+langchain4j:
+  ollama:
+    chat-model:
+      base-url: http://${OLLAMA_HOST:localhost}:11434
+      model-name: llama3.2
+      temperature: 0.7
+      timeout: 120s
+    embedding-model:
+      base-url: http://${OLLAMA_HOST:localhost}:11434
+      model-name: nomic-embed-text
+
+# Actuator for health checks
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      show-details: always

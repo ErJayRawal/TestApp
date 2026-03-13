@@ -1,0 +1,186 @@
+# GitLab CI/CD Pipeline for TestApp
+
+stages:
+  - build
+  - test
+  - security
+  - docker-build
+  - deploy-staging
+  - deploy-production
+
+variables:
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository"
+  DOCKER_DRIVER: overlay2
+  DOCKER_TLS_CERTDIR: "/certs"
+
+# Cache Maven dependencies
+.cache_template: &cache_template
+  cache:
+    key: "$CI_COMMIT_REF_SLUG"
+    paths:
+      - .m2/repository/
+    policy: pull-push
+
+# Build Job
+build:
+  stage: build
+  image: maven:3.9.6-eclipse-temurin-17
+  <<: *cache_template
+  script:
+    - mvn clean compile
+  artifacts:
+    paths:
+      - target/
+    expire_in: 1 hour
+  only:
+    - main
+    - develop
+    - merge_requests
+
+# Test Job
+test:
+  stage: test
+  image: maven:3.9.6-eclipse-temurin-17
+  <<: *cache_template
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+    - name: redis:7-alpine
+      alias: redis
+  variables:
+    POSTGRES_DB: testdb
+    POSTGRES_USER: testuser
+    POSTGRES_PASSWORD: testpass
+    DB_HOST: postgres
+    REDIS_HOST: redis
+  script:
+    - mvn test
+  coverage: '/Total.*?(\d+\.\d+)%/'
+  artifacts:
+    reports:
+      junit:
+        - target/surefire-reports/TEST-*.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: target/site/cobertura/coverage.xml
+    paths:
+      - target/surefire-reports/
+      - target/site/
+    expire_in: 1 week
+  dependencies:
+    - build
+  only:
+    - main
+    - develop
+    - merge_requests
+
+# Security Scan Job
+security-scan:
+  stage: security
+  image: aquasec/trivy:latest
+  script:
+    - trivy fs --format sarif --output trivy-results.sarif .
+    - trivy fs --exit-code 0 --severity HIGH,CRITICAL .
+  artifacts:
+    reports:
+      security: trivy-results.sarif
+    paths:
+      - trivy-results.sarif
+    expire_in: 1 week
+  dependencies:
+    - build
+  only:
+    - main
+    - develop
+
+# Docker Build Job
+docker-build:
+  stage: docker-build
+  image: docker:24.0.6
+  services:
+    - docker:24.0.6-dind
+  before_script:
+    - docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
+  script:
+    - docker build --pull -t "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" .
+    - docker tag "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA" "$CI_REGISTRY_IMAGE:latest"
+    - docker push "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+    - docker push "$CI_REGISTRY_IMAGE:latest"
+  dependencies:
+    - build
+    - test
+    - security-scan
+  only:
+    - main
+    - develop
+
+# Deploy to Staging
+deploy-staging:
+  stage: deploy-staging
+  image: bitnami/kubectl:latest
+  environment:
+    name: staging
+    url: https://staging.yourdomain.com
+  script:
+    - kubectl config use-context $KUBE_CONTEXT_STAGING
+    - sed -i "s|image: home-ai-app:latest|image: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA|g" k8s/app-deployment.yml
+    - kubectl apply -f k8s/ -n staging
+    - kubectl rollout status deployment/home-ai-app -n staging --timeout=300s
+  dependencies:
+    - docker-build
+  only:
+    - develop
+  when: manual
+
+# Deploy to Production
+deploy-production:
+  stage: deploy-production
+  image: bitnami/kubectl:latest
+  environment:
+    name: production
+    url: https://yourdomain.com
+  script:
+    - kubectl config use-context $KUBE_CONTEXT_PROD
+    - sed -i "s|image: home-ai-app:latest|image: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHA|g" k8s/app-deployment.yml
+    - kubectl apply -f k8s/ -n production
+    - kubectl rollout status deployment/home-ai-app -n production --timeout=600s
+    - kubectl wait --for=condition=ready pod -l app=home-ai-app -n production --timeout=300s
+  dependencies:
+    - docker-build
+  only:
+    - main
+  when: manual
+
+# Smoke Tests for Production
+smoke-tests:
+  stage: deploy-production
+  image: curlimages/curl:latest
+  environment:
+    name: production
+  script:
+    - sleep 30
+    - SERVICE_URL=$(kubectl get service home-ai-service-external -n production -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
+    - curl -f http://${SERVICE_URL}:30080/health || exit 1
+    - curl -f http://${SERVICE_URL}:30080/api/ai/health || exit 1
+    - echo "Smoke tests passed successfully!"
+  dependencies:
+    - deploy-production
+  only:
+    - main
+
+# Cleanup old Docker images
+cleanup:
+  stage: deploy-production
+  image: alpine:latest
+  script:
+    - echo "Cleaning up old Docker images..."
+    - apk add --no-cache curl jq
+    - |
+      # Keep only last 10 images
+      OLD_IMAGES=$(curl --header "PRIVATE-TOKEN: $CI_PRIVATE_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/registry/repositories/$CI_REGISTRY_ID/tags" | jq -r '.[:-10] | .[].name')
+      for image in $OLD_IMAGES; do
+        curl --request DELETE --header "PRIVATE-TOKEN: $CI_PRIVATE_TOKEN" "$CI_API_V4_URL/projects/$CI_PROJECT_ID/registry/repositories/$CI_REGISTRY_ID/tags/$image"
+      done
+  only:
+    - main
+  when: manual

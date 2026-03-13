@@ -1,0 +1,278 @@
+#!/usr/bin/env groovy
+
+// Jenkinsfile for Docker Desktop Kubernetes deployment of TestApp
+
+pipeline {
+    agent any
+    
+    environment {
+        DOCKER_IMAGE = 'home-ai-app'
+        IMAGE_TAG = 'latest'
+        KUBE_NAMESPACE = 'home-ai'
+        APP_URL = 'http://localhost:30080'
+    }
+    
+    options {
+        timeout(time: 30, unit: 'MINUTES')
+        timestamps()
+        ansiColor('xterm')
+        buildDiscarder(logRotator(numToKeepStr: '5'))
+    }
+    
+    stages {
+        stage('Preparation') {
+            steps {
+                script {
+                    echo """
+                    ========================================
+                    TestApp Docker Desktop Deployment
+                    ========================================
+                    Docker Image: ${DOCKER_IMAGE}:${IMAGE_TAG}
+                    Kubernetes Namespace: ${KUBE_NAMESPACE}
+                    Application URL: ${APP_URL}
+                    ========================================
+                    """
+                    
+                    // Clean workspace
+                    cleanWs()
+                    
+                    // Checkout code
+                    checkout scm
+                }
+            }
+        }
+        
+        stage('Verify Kubernetes') {
+            steps {
+                script {
+                    // Check if Kubernetes is running
+                    sh 'kubectl cluster-info'
+                    sh 'kubectl get nodes'
+                    
+                    // Check if namespace exists
+                    def namespaceExists = sh(
+                        script: 'kubectl get namespace ${KUBE_NAMESPACE} --no-header 2>/dev/null || echo "not-found"',
+                        returnStdout: true
+                    ).trim()
+                    
+                    if (namespaceExists == 'not-found') {
+                        echo "Namespace ${KUBE_NAMESPACE} not found, will be created"
+                    } else {
+                        echo "Namespace ${KUBE_NAMESPACE} already exists"
+                    }
+                }
+            }
+        }
+        
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    echo "Building Docker image: ${DOCKER_IMAGE}:${IMAGE_TAG}"
+                    
+                    // Build the Docker image
+                    sh "docker build -t ${DOCKER_IMAGE}:${IMAGE_TAG} ."
+                    
+                    // Verify image was built
+                    sh "docker images | grep ${DOCKER_IMAGE}"
+                    
+                    echo "Docker image built successfully!"
+                }
+            }
+        }
+        
+        stage('Deploy Dependencies') {
+            steps {
+                script {
+                    echo "Deploying dependencies to Kubernetes..."
+                    
+                    // Create namespace
+                    sh 'kubectl apply -f k8s/namespace.yml'
+                    
+                    // Deploy PostgreSQL
+                    sh 'kubectl apply -f k8s/postgres-deployment.yml'
+                    
+                    // Deploy Redis
+                    sh 'kubectl apply -f k8s/redis-deployment.yml'
+                    
+                    // Deploy Ollama
+                    sh 'kubectl apply -f k8s/ollama-deployment-fixed.yml'
+                    
+                    echo "Dependencies deployed, waiting for them to be ready..."
+                    
+                    // Wait for dependencies to be ready
+                    try {
+                        sh 'kubectl wait --for=condition=ready pod -l app=postgres -n ${KUBE_NAMESPACE} --timeout=300s'
+                        sh 'kubectl wait --for=condition=ready pod -l app=redis -n ${KUBE_NAMESPACE} --timeout=300s'
+                        sh 'kubectl wait --for=condition=ready pod -l app=ollama -n ${KUBE_NAMESPACE} --timeout=300s'
+                        echo "✅ All dependencies are ready!"
+                    } catch (Exception e) {
+                        error "❌ Dependencies failed to become ready: ${e.getMessage()}"
+                    }
+                }
+            }
+        }
+        
+        stage('Deploy Application') {
+            steps {
+                script {
+                    echo "Deploying TestApp to Kubernetes..."
+                    
+                    // Deploy the application
+                    sh 'kubectl apply -f k8s/app-deployment.yml'
+                    
+                    // Deploy external service for access
+                    sh 'kubectl apply -f k8s/home-ai-service-external.yml'
+                    
+                    echo "Application deployed, waiting for it to be ready..."
+                    
+                    // Wait for application to be ready
+                    try {
+                        sh 'kubectl wait --for=condition=ready pod -l app=home-ai-app -n ${KUBE_NAMESPACE} --timeout=300s'
+                        echo "✅ TestApp is ready!"
+                    } catch (Exception e) {
+                        error "❌ TestApp failed to become ready: ${e.getMessage()}"
+                    }
+                }
+            }
+        }
+        
+        stage('Verify Deployment') {
+            steps {
+                script {
+                    echo "Verifying deployment..."
+                    
+                    // Give some time for services to start
+                    sleep 30
+                    
+                    // Check all pods
+                    sh 'kubectl get pods -n ${KUBE_NAMESPACE}'
+                    
+                    // Check services
+                    sh 'kubectl get services -n ${KUBE_NAMESPACE}'
+                    
+                    // Check application health
+                    try {
+                        def healthResponse = sh(
+                            script: "curl -s -o /dev/null -w '%{http_code}' ${APP_URL}/health",
+                            returnStdout: true
+                        ).trim()
+                        
+                        if (healthResponse == '200') {
+                            echo "✅ Health check passed (HTTP ${healthResponse})"
+                        } else {
+                            error "❌ Health check failed (HTTP ${healthResponse})"
+                        }
+                    } catch (Exception e) {
+                        error "❌ Health check failed: ${e.getMessage()}"
+                    }
+                    
+                    // Test API endpoint
+                    try {
+                        def apiResponse = sh(
+                            script: "curl -s -o /dev/null -w '%{http_code}' ${APP_URL}/api/ai/health",
+                            returnStdout: true
+                        ).trim()
+                        
+                        if (apiResponse == '200') {
+                            echo "✅ API health check passed (HTTP ${apiResponse})"
+                        } else {
+                            echo "⚠️ API health check returned HTTP ${apiResponse}"
+                        }
+                    } catch (Exception e) {
+                        echo "⚠️ API health check failed: ${e.getMessage()}"
+                    }
+                }
+            }
+        }
+        
+        stage('Display Access Information') {
+            steps {
+                script {
+                    echo """
+                    ========================================
+                    🎉 DEPLOYMENT SUCCESSFUL! 🎉
+                    ========================================
+                    
+                    🌐 Application URLs:
+                    - Main App: ${APP_URL}
+                    - Health Check: ${APP_URL}/health
+                    - API Health: ${APP_URL}/api/ai/health
+                    - Chat UI: ${APP_URL}/chat
+                    
+                    📊 Kubernetes Commands:
+                    - View pods: kubectl get pods -n ${KUBE_NAMESPACE}
+                    - View services: kubectl get services -n ${KUBE_NAMESPACE}
+                    - View logs: kubectl logs -l app=home-ai-app -n ${KUBE_NAMESPACE}
+                    
+                    🔄 Update Commands:
+                    - Redeploy: kubectl apply -f k8s/app-deployment.yml
+                    - Rollback: kubectl rollout undo deployment/home-ai-app -n ${KUBE_NAMESPACE}
+                    
+                    🧹 Cleanup:
+                    - Delete all: kubectl delete namespace ${KUBE_NAMESPACE}
+                    ========================================
+                    """
+                }
+            }
+        }
+    }
+    
+    post {
+        always {
+            // Clean workspace
+            cleanWs()
+        }
+        
+        success {
+            script {
+                echo "🎉 TestApp deployed successfully to Docker Desktop Kubernetes!"
+                echo "🌐 Access your application at: ${APP_URL}"
+                
+                // Send success notification (if configured)
+                if (env.SLACK_WEBHOOK) {
+                    sh """
+                        curl -X POST -H 'Content-type: application/json' \
+                        --data '{"text":"🎉 TestApp deployed successfully! Access it at: ${APP_URL}"}' \
+                        ${env.SLACK_WEBHOOK}
+                    """
+                }
+            }
+        }
+        
+        failure {
+            script {
+                echo "❌ Deployment failed!"
+                
+                // Show pod status
+                sh 'kubectl get pods -n ${KUBE_NAMESPACE} -o wide || echo "Cannot get pods"'
+                
+                // Show recent logs
+                sh 'kubectl logs -l app=home-ai-app -n ${KUBE_NAMESPACE} --tail=50 || echo "Cannot get logs"'
+                
+                // Show events
+                sh 'kubectl get events -n ${KUBE_NAMESPACE} --sort-by=.metadata.creationTimestamp || echo "Cannot get events"'
+                
+                // Send failure notification (if configured)
+                if (env.SLACK_WEBHOOK) {
+                    sh """
+                        curl -X POST -H 'Content-type: application/json' \
+                        --data '{"text":"❌ TestApp deployment failed! Check Jenkins for details."}' \
+                        ${env.SLACK_WEBHOOK}
+                    """
+                }
+            }
+        }
+        
+        unstable {
+            script {
+                echo "⚠️ Deployment completed with warnings!"
+            }
+        }
+        
+        aborted {
+            script {
+                echo "⏹️ Deployment was aborted!"
+            }
+        }
+    }
+}

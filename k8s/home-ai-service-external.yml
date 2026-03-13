@@ -1,0 +1,14 @@
+# k8s/home-ai-service-external.yml
+apiVersion: v1
+kind: Service
+metadata:
+  name: home-ai-service-external
+  namespace: home-ai
+spec:
+  selector:
+    app: home-ai-app
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+  type: NodePort

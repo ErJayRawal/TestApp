@@ -1,0 +1,40 @@
+version: '3.8'
+
+services:
+  # Test Database
+  postgres-test:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: testdb
+      POSTGRES_USER: testuser
+      POSTGRES_PASSWORD: testpass
+    ports:
+      - "5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    networks:
+      - test-network
+
+  # Test Redis
+  redis-test:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379"
+    tmpfs:
+      - /data
+    networks:
+      - test-network
+
+  # Test Ollama (Mock)
+  ollama-test:
+    image: nginx:alpine
+    ports:
+      - "11435:80"
+    volumes:
+      - ./test/mock-ollama.conf:/etc/nginx/nginx.conf
+    networks:
+      - test-network
+
+networks:
+  test-network:
+    driver: bridge

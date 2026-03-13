@@ -1,0 +1,73 @@
+package com.jsolutions.TestApp;
+
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import java.util.Map;
+import java.util.UUID;
+
+@Slf4j
+@RestController
+@RequestMapping("/api/ai")
+@RequiredArgsConstructor
+@CrossOrigin(origins = "*")
+public class ChatController {
+
+    private final HomeAiService aiService;
+
+    // POST /api/ai/chat
+    // Body: { "message": "...", "sessionId": "..." }
+    @PostMapping("/chat")
+    public ResponseEntity<Map<String, String>> chat(
+            @RequestBody Map<String, String> body) {
+
+        String sessionId = body.getOrDefault("sessionId",
+                UUID.randomUUID().toString());
+        String message = body.get("message");
+
+        log.info("Chat request - session: {}, message: {}", sessionId, message);
+        String response = aiService.chat(sessionId, message);
+
+        return ResponseEntity.ok(Map.of(
+            "response",  response,
+            "sessionId", sessionId
+        ));
+    }
+
+    // POST /api/ai/summarize
+    // Body: { "text": "...", "style": "brief|detailed|bullet" }
+    @PostMapping("/summarize")
+    public ResponseEntity<Map<String, String>> summarize(
+            @RequestBody Map<String, String> body) {
+
+        String text  = body.getOrDefault("text", "");
+        String style = body.getOrDefault("style", "brief");
+        String result = aiService.summarize(text, style);
+
+        return ResponseEntity.ok(Map.of("summary", result));
+    }
+
+    // POST /api/ai/code
+    // Body: { "task": "review|explain|fix", "code": "..." }
+    @PostMapping("/code")
+    public ResponseEntity<Map<String, String>> codeAssist(
+            @RequestBody Map<String, String> body) {
+
+        String task   = body.getOrDefault("task", "review");
+        String code   = body.getOrDefault("code", "");
+        String result = aiService.assistWithCode(task, code);
+
+        return ResponseEntity.ok(Map.of("result", result));
+    }
+
+    // GET /api/ai/health
+    @GetMapping("/health")
+    public ResponseEntity<Map<String, String>> health() {
+        return ResponseEntity.ok(Map.of(
+            "status",  "UP",
+            "model",   "llama3.2",
+            "version", "1.0.0"
+        ));
+    }
+}

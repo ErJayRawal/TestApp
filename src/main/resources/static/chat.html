@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Reactive AI Chat</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <script src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
+    <style>
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateX(-20px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .slide-in {
+            animation: slideIn 0.3s ease-out;
+        }
+        .typing-indicator {
+            animation: pulse 1.5s infinite;
+        }
+        .gradient-bg {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+        .message-bubble {
+            max-width: 70%;
+            word-wrap: break-word;
+        }
+        .connection-status {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .connected { background-color: #10b981; }
+        .disconnected { background-color: #ef4444; }
+        .connecting { background-color: #f59e0b; }
+        .scrollbar-thin::-webkit-scrollbar {
+            width: 6px;
+        }
+        .scrollbar-thin::-webkit-scrollbar-track {
+            background: #f1f5f9;
+            border-radius: 3px;
+        }
+        .scrollbar-thin::-webkit-scrollbar-thumb {
+            background: #cbd5e1;
+            border-radius: 3px;
+        }
+        .scrollbar-thin::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 min-h-screen" x-data="reactiveChat()">
+    <!-- Header -->
+    <header class="gradient-bg text-white shadow-lg">
+        <div class="container mx-auto px-4 py-6">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center space-x-3">
+                    <i class="fas fa-robot text-3xl"></i>
+                    <div>
+                        <h1 class="text-2xl font-bold">Reactive AI Chat</h1>
+                        <p class="text-purple-100 text-sm">Real-time conversation with AI</p>
+                    </div>
+                </div>
+                <div class="flex items-center space-x-4">
+                    <div class="flex items-center space-x-2 text-sm">
+                        <span class="connection-status" :class="connectionStatusClass"></span>
+                        <span x-text="connectionStatusText"></span>
+                    </div>
+                    <button @click="toggleSettings()" class="bg-white/20 hover:bg-white/30 px-4 py-2 rounded-lg transition-colors">
+                        <i class="fas fa-cog"></i>
+                    </button>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main Chat Area -->
+    <main class="container mx-auto px-4 py-8 max-w-6xl">
+        <div class="grid grid-cols-1 lg:grid-cols-4 gap-6">
+            <!-- Chat Panel -->
+            <div class="lg:col-span-3">
+                <div class="bg-white rounded-xl shadow-lg h-[600px] flex flex-col">
+                    <!-- Chat Header -->
+                    <div class="border-b px-6 py-4">
+                        <div class="flex items-center justify-between">
+                            <h2 class="text-lg font-semibold text-gray-800">
+                                <i class="fas fa-comments mr-2 text-purple-600"></i>
+                                Chat Room
+                            </h2>
+                            <div class="flex items-center space-x-2">
+                                <span class="text-sm text-gray-500" x-text="activeUsersCount + ' active users'"></span>
+                                <button @click="clearChat()" class="text-red-500 hover:text-red-700">
+                                    <i class="fas fa-trash"></i>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Messages Container -->
+                    <div class="flex-1 overflow-y-auto p-6 space-y-4 scrollbar-thin" id="messagesContainer">
+                        <template x-for="message in messages" :key="message.id">
+                            <div class="flex slide-in" :class="message.type === 'user' ? 'justify-end' : 'justify-start'">
+                                <div class="message-bubble rounded-lg px-4 py-3 shadow-sm" 
+                                     :class="message.type === 'user' ? 'bg-purple-600 text-white' : 'bg-gray-100 text-gray-800'">
+                                    <div class="flex items-center justify-between mb-1">
+                                        <span class="text-xs font-semibold" x-text="message.type === 'user' ? 'You' : 'AI Assistant'"></span>
+                                        <span class="text-xs opacity-70" x-text="formatTime(message.timestamp)"></span>
+                                    </div>
+                                    <p class="text-sm whitespace-pre-wrap" x-text="message.content"></p>
+                                </div>
+                            </div>
+                        </template>
+                        
+                        <!-- Typing Indicator -->
+                        <div x-show="isTyping" class="flex justify-start">
+                            <div class="bg-gray-100 rounded-lg px-4 py-3 shadow-sm">
+                                <div class="flex items-center space-x-2">
+                                    <div class="flex space-x-1">
+                                        <div class="w-2 h-2 bg-gray-400 rounded-full typing-indicator"></div>
+                                        <div class="w-2 h-2 bg-gray-400 rounded-full typing-indicator" style="animation-delay: 0.2s"></div>
+                                        <div class="w-2 h-2 bg-gray-400 rounded-full typing-indicator" style="animation-delay: 0.4s"></div>
+                                    </div>
+                                    <span class="text-sm text-gray-600">AI is typing...</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <!-- Input Area -->
+                    <div class="border-t p-4">
+                        <div class="flex space-x-3">
+                            <div class="flex-1 relative">
+                                <input 
+                                    type="text" 
+                                    x-model="inputMessage"
+                                    @keyup.enter="sendMessage()"
+                                    @keyup="handleTyping()"
+                                    placeholder="Type your message..."
+                                    class="w-full px-4 py-3 pr-12 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                                    :disabled="!isConnected || isSending"
+                                >
+                                <button 
+                                    @click="toggleEmojiPicker()"
+                                    class="absolute right-2 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                                >
+                                    <i class="fas fa-smile"></i>
+                                </button>
+                            </div>
+                            <button 
+                                @click="sendMessage()"
+                                :disabled="!inputMessage.trim() || !isConnected || isSending"
+                                class="bg-purple-600 text-white px-6 py-3 rounded-lg hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all transform hover:scale-105"
+                            >
+                                <i class="fas fa-paper-plane" x-show="!isSending"></i>
+                                <i class="fas fa-spinner fa-spin" x-show="isSending"></i>
+                            </button>
+                        </div>
+                        
+                        <!-- Quick Actions -->
+                        <div class="flex space-x-2 mt-3">
+                            <button @click="quickMessage('Hello!')" class="text-xs bg-gray-100 hover:bg-gray-200 px-3 py-1 rounded-full transition-colors">
+                                👋 Hello
+                            </button>
+                            <button @click="quickMessage('What can you help me with?')" class="text-xs bg-gray-100 hover:bg-gray-200 px-3 py-1 rounded-full transition-colors">
+                                ❓ Help
+                            </button>
+                            <button @click="quickMessage('Tell me a joke')" class="text-xs bg-gray-100 hover:bg-gray-200 px-3 py-1 rounded-full transition-colors">
+                                😄 Joke
+                            </button>
+                            <button @click="quickMessage('Explain quantum computing')" class="text-xs bg-gray-100 hover:bg-gray-200 px-3 py-1 rounded-full transition-colors">
+                                🧠 Learn
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Side Panel -->
+            <div class="space-y-6">
+                <!-- Session Info -->
+                <div class="bg-white rounded-xl shadow-lg p-6">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-4">
+                        <i class="fas fa-info-circle mr-2 text-blue-600"></i>
+                        Session Info
+                    </h3>
+                    <div class="space-y-3 text-sm">
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Session ID:</span>
+                            <span class="font-mono text-xs" x-text="sessionId.substring(0, 8) + '...'"></span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Messages:</span>
+                            <span x-text="messages.length"></span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Status:</span>
+                            <span class="text-green-600" x-show="isConnected">Connected</span>
+                            <span class="text-red-600" x-show="!isConnected">Disconnected</span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Statistics -->
+                <div class="bg-white rounded-xl shadow-lg p-6">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-4">
+                        <i class="fas fa-chart-bar mr-2 text-green-600"></i>
+                        Statistics
+                    </h3>
+                    <div class="space-y-3 text-sm">
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Total Messages:</span>
+                            <span x-text="totalMessages"></span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Response Time:</span>
+                            <span x-text="averageResponseTime + 'ms'"></span>
+                        </div>
+                        <div class="flex justify-between">
+                            <span class="text-gray-600">Uptime:</span>
+                            <span x-text="formatUptime(uptime)"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Settings Panel -->
+                <div x-show="showSettings" class="bg-white rounded-xl shadow-lg p-6">
+                    <h3 class="text-lg font-semibold text-gray-800 mb-4">
+                        <i class="fas fa-cog mr-2 text-purple-600"></i>
+                        Settings
+                    </h3>
+                    <div class="space-y-4">
+                        <div>
+                            <label class="flex items-center space-x-2">
+                                <input type="checkbox" x-model="soundEnabled" class="rounded text-purple-600">
+                                <span class="text-sm">Sound Effects</span>
+                            </label>
+                        </div>
+                        <div>
+                            <label class="flex items-center space-x-2">
+                                <input type="checkbox" x-model="notificationsEnabled" class="rounded text-purple-600">
+                                <span class="text-sm">Notifications</span>
+                            </label>
+                        </div>
+                        <div>
+                            <label class="text-sm block mb-2">Theme</label>
+                            <select x-model="theme" class="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm">
+                                <option value="light">Light</option>
+                                <option value="dark">Dark</option>
+                                <option value="auto">Auto</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script src="reactive-chat.js"></script>
+</body>
+</html>

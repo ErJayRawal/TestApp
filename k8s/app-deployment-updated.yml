@@ -1,0 +1,75 @@
+# k8s/app-deployment.yml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: home-ai-app
+  namespace: home-ai
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: home-ai-app
+  template:
+    metadata:
+      labels:
+        app: home-ai-app
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/path: "/actuator/prometheus"
+        prometheus.io/port: "8080"
+    spec:
+      containers:
+        - name: home-ai-app
+          image: home-ai-app:latest
+          imagePullPolicy: Never      # use local Docker image
+          ports:
+            - containerPort: 8080
+          env:
+            - name: DB_HOST
+              value: "postgres-service"
+            - name: DB_USER
+              value: "homeai"
+            - name: DB_PASS
+              value: "homeai123"
+            - name: OLLAMA_HOST
+              value: "ollama-service"
+            - name: REDIS_HOST
+              value: "redis-service"
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1"
+          livenessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: home-ai-service
+  namespace: home-ai
+  labels:
+    app: home-ai-app
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/path: "/actuator/prometheus"
+    prometheus.io/port: "80"
+spec:
+  selector:
+    app: home-ai-app
+  ports:
+    - port: 80
+      targetPort: 8080
+  type: ClusterIP
